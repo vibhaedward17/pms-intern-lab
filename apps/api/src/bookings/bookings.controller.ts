@@ -1,5 +1,17 @@
 import { Body, Controller, Get, Inject, Param, Post, Query } from "@nestjs/common"
-import { availabilityQuery, createBookingInput, listBookingsQuery } from "@pms/contracts"
+import {
+  addDays,
+  todayIn,
+  nightsBetween,
+} from "@pms/domain"
+
+import {
+  availabilityQuery,
+  createBookingInput,
+  listBookingsQuery,
+  MAX_STAY_NIGHTS,
+  MAX_BOOKING_HORIZON_DAYS,
+} from "@pms/contracts"
 import { DomainError } from "../common/domain-error"
 import { AvailabilityService } from "./availability.service"
 import { BookingService } from "./booking.service"
@@ -17,11 +29,46 @@ export class BookingsController {
    * zero-night stays and the booking horizon are all accepted here and only
    * fail later inside Postgres — as a 500.
    */
-  @Post("bookings")
-  async create(@Body() body: unknown) {
-    const input = createBookingInput.parse(body)
-    return this.bookings.createBooking(input)
-  }
+ @Post("bookings")
+async create(@Body() body: unknown) {
+  const today = todayIn(process.env.PROPERTY_TZ ?? "Asia/Kolkata")
+
+  const input = createBookingInput.superRefine((data, ctx) => {
+    if (data.checkOut <= data.checkIn) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["checkOut"],
+        message: "Check-out must be after check-in",
+      })
+    }
+
+    if (data.checkIn < today) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["checkIn"],
+        message: "Check-in cannot be in the past",
+      })
+    }
+
+    if (nightsBetween(data.checkIn, data.checkOut) > MAX_STAY_NIGHTS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["checkOut"],
+        message: `Stay cannot exceed ${MAX_STAY_NIGHTS} nights`,
+      })
+    }
+
+    if (data.checkIn > addDays(today, MAX_BOOKING_HORIZON_DAYS)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["checkIn"],
+        message: "Check-in is beyond the booking horizon",
+      })
+    }
+  }).parse(body)
+
+  return this.bookings.createBooking(input)
+}
 
   /** Seeded gap (#11–#13): front-desk actions are not implemented. */
   @Post("bookings/:id/:action")
